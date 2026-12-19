@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+*.npz
+*.npy
+*.joblib
+*.mp4
+*.wav
+*.zip
+*.docx
+*.pdf
+data/
+out/
+build/
+runs/
