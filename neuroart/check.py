@@ -4,23 +4,55 @@ It reads only the produced files, the organizer CSV templates and metadata
 tables, never the test signals. Media files are probed with ffprobe; models are
 loaded back with joblib; manifests written by the final-run guard are compared
 with the current file hashes.
+
+Two modes exist. The default intermediate check reports a missing or unfilled
+Word report only as a note. The hand-in readiness check (``ready=True``, CLI
+``check --ready``) turns a missing report, unfilled template fields, a draft
+mark, missing module folders, missing final-run manifests and repeated final
+runs into errors. The report is read with the standard library only: text runs
+are joined inside each paragraph and each table cell before searching, Word
+lock files (``~$*.docx``) are skipped, and template slots such as
+``[НЕ ЗАПОЛНЕНО: ФИО]`` are told apart from ordinary brackets such as
+``[8, 13) Гц`` or a citation ``[1]``.
 """
 from __future__ import annotations
 
 import csv
 import json
 import math
+import re
 import shutil
 import subprocess
 import wave
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 import numpy as np
 
 from .guard import sha256
 
 STATES3 = {"rest", "focus", "movie"}
+FINAL_TASKS = ("m1", "m21", "m22", "m31", "m32", "dream")
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_TEXT_PARTS = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml")
+_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))
+_MARKERS_ANYCASE = re.compile(r"не\s*заполнено|удалите\s+эту\s+подсказку", re.IGNORECASE)
+_MARKERS_UPPER = re.compile(r"ЗАПОЛНИТ[ЬЕ]|ВСТАВИТЬ|ЧЕРНОВИК")
+_SLOT = re.compile(r"\[([^\[\]]{0,300})\]")
+_SLOT_WORDS = re.compile(
+    r"^\s*(не\s*заполнено|заполн|укажите|опишите|вставьте|сформулируйте|сопоставьте|объясните|покажите|"
+    r"подведите|предложите|введите|впишите|напишите|добавьте|приложите|название|фио|ф\.\s*и\.\s*о|фамилия|"
+    r"имя\b|группа|номер\s+группы|вклад|подпись|место\s+для|team\s+name|name\b|insert|your\b)", re.IGNORECASE)
+_SLOT_ANYWHERE = re.compile(r"\bФИО\b|заполн", re.IGNORECASE)
+_EMPTY_QUOTES = re.compile(r"«[\s_.…]*»")
+_FILL_LINE = re.compile(r"_{4,}")
+_FIELD_LABEL = (r"название\s+команды|команда|ф\.?\s*и\.?\s*о\.?|участник(?:\s*№?\s*\d)?|учебная\s+группа|группа|"
+                r"индивидуальный\s+вклад|вклад(?:\s+в\s+работу)?|совместная\s+работа|общие\s+этапы")
+_EMPTY_FIELD = re.compile(rf"^\s*({_FIELD_LABEL})\s*[:：]\s*[_.…\s-]*$", re.IGNORECASE)
+_TABLE_LABEL = re.compile(rf"^\s*({_FIELD_LABEL})\s*:?\s*$", re.IGNORECASE)
+_TEAM_HEADER = re.compile(r"участник|\bф\.?\s*и\.?\s*о\b|групп|вклад", re.IGNORECASE)
 
 
 def _rows(p: Path) -> list[dict]:
@@ -253,36 +285,236 @@ def _check_models(rep: Report, task: str, folder: Path) -> None:
             rep.need(task, False, f"{f.name} does not load: {e!r}")
 
 
-def check_manifests(rep: Report, out: Path) -> None:
-    """Compare manifest hashes of final runs with current files."""
-    for m in sorted((out / "manifests").glob("*.json")):
+def _manifest_dir(out: Path) -> Path:
+    """Manifest folder of an output root (``manifests``) or of a hand-in copy (``records/manifests``)."""
+    for cand in (out / "manifests", out / "records" / "manifests"):
+        if cand.is_dir():
+            return cand
+    return out / "manifests"
+
+
+def _local_output(out: Path, recorded: str) -> Path:
+    """Path to hash for one manifest output.
+
+    Inside the original output root the recorded path is used. For a copy (a
+    hand-in folder) the file under the copy's ``submission/`` or ``models/`` is
+    used, so a file missing from the copy is reported even when the original
+    still exists.
+    """
+    p = Path(recorded)
+    if p.resolve().is_relative_to(Path(out).resolve()):
+        return p
+    parts = p.parts
+    idx = [i for i, part in enumerate(parts) if part in ("submission", "models")]
+    return Path(out).joinpath(*parts[idx[-1]:]) if idx else p
+
+
+def check_manifests(rep: Report, out: Path, ready: bool = False) -> None:
+    """Compare manifest hashes of final runs with current files.
+
+    Output paths recorded in a manifest are absolute; when the checked folder
+    holds a copy (a hand-in folder), the copy under ``submission/`` or
+    ``models/`` is compared instead. In readiness mode every final task must
+    have a manifest and exactly one successful entry in ``test_access.jsonl``.
+    """
+    mdir = _manifest_dir(out)
+    found = sorted(mdir.glob("*.json")) if mdir.is_dir() else []
+    for m in found:
         rec = json.loads(m.read_text(encoding="utf-8"))
         for path, digest in rec.get("outputs", {}).items():
-            ok = Path(path).exists() and sha256(Path(path)) == digest
-            rep.need("manifests", ok, f"{m.stem}: {path} changed or missing since the final run")
-        rep.note("manifests", f"{m.stem}: finished {rec.get('finished')}, test signals read {rec.get('test_signals_read')}")
-
-
-def check_report(rep: Report, out: Path) -> None:
-    """The Word report exists, opens as a ZIP and has no template brackets left."""
-    docs = sorted(d for d in (out / "report").glob("*.docx") if not d.name.startswith("~$")) if (out / "report").exists() else []
-    if not docs:
-        rep.note("report", "no report/*.docx yet")
+            local = _local_output(out, path)
+            ok = local.exists() and sha256(local) == digest
+            rep.need("manifests", ok, f"{m.stem}: {local} changed or missing since the final run")
+        rep.note("manifests", f"{m.stem}: finished {rec.get('finished')}, test signals read {rec.get('test_signals_read')}, code {rec.get('environment', {}).get('code')}")
+    if not ready:
         return
+    have = {m.stem for m in found}
+    for task in FINAL_TASKS:
+        rep.need("manifests", task in have, f"{task}: no final-run manifest in {mdir}")
+    log = next((p for p in (out / "test_access.jsonl", out / "records" / "test_access.jsonl") if p.exists()), None)
+    rep.need("manifests", log is not None, "test_access.jsonl not found")
+    if log is None:
+        return
+    runs: dict[str, int] = {}
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rec = json.loads(line)
+            if rec.get("ok"):
+                runs[rec.get("task")] = runs.get(rec.get("task"), 0) + 1
+    for task in FINAL_TASKS:
+        rep.need("manifests", runs.get(task, 0) == 1, f"{task}: {runs.get(task, 0)} successful final runs in {log.name}, expected 1")
+
+
+def _clean(text: str) -> str:
+    """Normalise spaces and drop invisible characters Word may insert between letters."""
+    return re.sub(r"[ \t\u00a0\u2007\u202f]+", " ", text.translate(_INVISIBLE)).strip()
+
+
+def _paragraph_text(el) -> str:
+    """Join all text runs of one paragraph, without text of nested text boxes."""
+    parts: list[str] = []
+
+    def walk(node) -> None:
+        """Collect visible text in document order."""
+        for child in node:
+            tag = child.tag
+            if tag in (_W + "p", _W + "txbxContent"):
+                continue
+            if tag == _W + "t":
+                parts.append(child.text or "")
+            elif tag in (_W + "tab", _W + "br", _W + "cr"):
+                parts.append(" ")
+            elif tag == _W + "noBreakHyphen":
+                parts.append("-")
+            else:
+                walk(child)
+
+    walk(el)
+    return _clean("".join(parts))
+
+
+def _collect(node, texts: list[str], tables: list[list[list[str | None]]]) -> None:
+    """Gather paragraph texts, joined table cell texts and table grids below one XML node.
+
+    A cell that continues a vertical merge is stored as ``None`` in the grid.
+    """
+    for child in node:
+        if child.tag == _W + "p":
+            texts.append(_paragraph_text(child))
+            for box in child.iter(_W + "txbxContent"):
+                _collect(box, texts, tables)
+        elif child.tag == _W + "tbl":
+            grid = []
+            for tr in child.findall(_W + "tr"):
+                row = []
+                for tc in tr.findall(_W + "tc"):
+                    inner: list[str] = []
+                    _collect(tc, inner, tables)
+                    cell = _clean(" ".join(t for t in inner if t))
+                    merge = tc.find(f"{_W}tcPr/{_W}vMerge")
+                    continued = merge is not None and merge.get(_W + "val", "continue") == "continue"
+                    row.append(None if continued and not cell else cell)
+                    texts.append(cell)
+                grid.append(row)
+            tables.append(grid)
+        else:
+            _collect(child, texts, tables)
+
+
+def read_docx(path: Path) -> dict:
+    """Read a DOCX with the standard library.
+
+    Returns ``texts`` (one string per paragraph and per table cell, runs
+    joined), ``tables`` (rows of cell texts) and ``placeholder_controls`` (Word
+    content controls still showing their placeholder text). Body, headers,
+    footers, footnotes and endnotes are read.
+    """
+    texts: list[str] = []
+    tables: list[list[list[str | None]]] = []
+    controls = 0
+    with zipfile.ZipFile(path) as z:
+        names = [n for n in z.namelist() if _TEXT_PARTS.fullmatch(n)]
+        if "word/document.xml" not in names:
+            raise KeyError("word/document.xml missing")
+        for name in sorted(names, key=lambda n: n != "word/document.xml"):
+            root = ElementTree.fromstring(z.read(name))
+            _collect(root, texts, tables)
+            controls += sum(1 for pr in root.iter(_W + "sdtPr") if pr.find(_W + "showingPlcHdr") is not None)
+    return {"texts": texts, "tables": tables, "placeholder_controls": controls}
+
+
+def _slot_is_placeholder(content: str) -> bool:
+    """True for template slots like ``[ФИО]`` or ``[...]``, false for intervals, units and citations."""
+    bare = re.sub(r"[\s._…\-–—]", "", content)
+    if not bare:
+        return True
+    return bool(_SLOT_WORDS.match(content) or _SLOT_ANYWHERE.search(content))
+
+
+def report_problems(doc: dict) -> list[str]:
+    """List unfilled fields found in the text read by :func:`read_docx`, one entry per paragraph, cell or table row."""
+    found: list[str] = []
+    for text in doc["texts"]:
+        if not text:
+            continue
+        hits = [m.group(0) for m in _MARKERS_ANYCASE.finditer(text)]
+        hits += [m.group(0) for m in _MARKERS_UPPER.finditer(text)]
+        hits += [f"[{m.group(1)}]" for m in _SLOT.finditer(text) if _slot_is_placeholder(m.group(1))]
+        if _EMPTY_QUOTES.search(text):
+            hits.append("empty «»")
+        if _FILL_LINE.search(text):
+            hits.append("blank ____ line")
+        m = _EMPTY_FIELD.match(text)
+        if m:
+            hits.append(f"empty field '{m.group(1)}'")
+        if hits:
+            found.append(f"{'; '.join(h[:60] for h in dict.fromkeys(hits))} in: {text[:120]}")
+    for grid in doc["tables"]:
+        if not grid:
+            continue
+        header = [c or "" for c in grid[0]]
+        if any(_TEAM_HEADER.search(c) for c in header) and len(grid) > 1:
+            for i, row in enumerate(grid[1:], start=2):
+                if all(c == "" for c in row):
+                    found.append(f"team table row {i} is empty (header: {' | '.join(header)})")
+                    continue
+                for j, cell in enumerate(row):
+                    if cell == "" and j < len(header) and header[j]:
+                        found.append(f"team table row {i}: empty cell under '{header[j]}'")
+        for row in grid:
+            if len(row) >= 2 and row[0] and _TABLE_LABEL.match(row[0]) and all(c == "" for c in row[1:]):
+                found.append(f"empty field '{row[0]}' in a table")
+    if doc["placeholder_controls"]:
+        found.append(f"{doc['placeholder_controls']} Word content controls still show placeholder text")
+    return found
+
+
+def check_report(rep: Report, out: Path, ready: bool = False) -> None:
+    """Check the Word report in ``out/report``.
+
+    Intermediate mode (default): a missing DOCX and unfilled fields are notes.
+    Readiness mode: exactly one DOCX must exist and it must have no template
+    slots, no ``НЕ ЗАПОЛНЕНО``/``ЗАПОЛНИТЬ`` markers, no draft mark and no empty
+    team fields. A file that is not a valid DOCX is an error in both modes.
+    """
+    folder = out / "report"
+    docs = sorted(d for d in folder.glob("*.docx") if not d.name.startswith("~$")) if folder.is_dir() else []
+    flag = (lambda msg: rep.need("report", False, msg)) if ready else (lambda msg: rep.note("report", msg))
+    if not docs:
+        flag(f"no report DOCX in {folder}")
+        return
+    if ready and len(docs) > 1:
+        flag(f"expected one report DOCX, found {len(docs)}: {[d.name for d in docs]}")
     for d in docs:
         try:
-            with zipfile.ZipFile(d) as z:
-                xml = z.read("word/document.xml").decode("utf-8", "ignore")
-            rep.note("report", f"{d.name}: {xml.count('[')} '[' characters left")
+            doc = read_docx(d)
         except Exception as e:
             rep.need("report", False, f"{d.name}: not a valid DOCX: {e!r}")
+            continue
+        problems = report_problems(doc)
+        rep.note("report", f"{d.name}: {len(problems)} unfilled fields or template marks")
+        for msg in problems:
+            flag(f"{d.name}: {msg}")
+        pdf = d.with_suffix(".pdf")
+        if not pdf.exists():
+            rep.note("report", f"{d.name}: no PDF copy {pdf.name}")
+        elif pdf.stat().st_mtime < d.stat().st_mtime:
+            rep.note("report", f"{pdf.name} is older than {d.name}; export the PDF again")
 
 
-def check_submission(out: Path, m1: Path | None, m2: Path | None, m3: Path | None) -> dict:
-    """Run all checks for which module folders are given."""
+def check_submission(out: Path, m1: Path | None, m2: Path | None, m3: Path | None, ready: bool = False) -> dict:
+    """Run all checks for which module folders are given.
+
+    ``ready=False`` is the intermediate check. ``ready=True`` is the hand-in
+    readiness check: all three module folders are required, and report and
+    manifest gaps become errors.
+    """
     out = Path(out).resolve()
     sub, models = out / "submission", out / "models"
     rep = Report()
+    if ready:
+        for name, folder in (("m1", m1), ("m2", m2), ("m3", m3)):
+            rep.need("ready", folder is not None, f"--{name} module folder is required for the readiness check")
     if m1:
         check_m1(rep, sub, Path(m1).expanduser().resolve())
     if m2:
@@ -291,6 +523,8 @@ def check_submission(out: Path, m1: Path | None, m2: Path | None, m3: Path | Non
     if m3:
         check_31(rep, sub, models, Path(m3).expanduser().resolve())
         check_32(rep, sub, models, Path(m3).expanduser().resolve())
-    check_manifests(rep, out)
-    check_report(rep, out)
-    return rep.as_dict()
+    check_manifests(rep, out, ready)
+    check_report(rep, out, ready)
+    result = rep.as_dict()
+    result["mode"] = "ready" if ready else "intermediate"
+    return result

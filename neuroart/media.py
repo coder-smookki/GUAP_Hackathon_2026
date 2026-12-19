@@ -185,6 +185,35 @@ def tone_onsets_mp4(path: str | Path, ignore_editlist: bool = False, events=EVEN
     return {"onsets": _onsets(x, t0, events), "first_pts": t0, "samples": int(x.size), "peak": float(np.abs(x).max())}
 
 
+def decode_audio(path: str | Path, ignore_editlist: bool = False, sr: int = SR) -> tuple[np.ndarray, float]:
+    """Decoded mono audio of a media file as float in [-1, 1] and the presentation time of its first sample."""
+    cmd = [ffmpeg_exe(), *_inopts(ignore_editlist), "-i", str(path), "-vn", "-af", "ashowinfo", "-f", "s16le",
+           "-ac", "1", "-ar", str(sr), "-"]
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"audio decode failed for {path}: {r.stderr.decode(errors='replace')[-400:]}")
+    pts = re.findall(r"pts_time:([-\d.]+)", r.stderr.decode(errors="replace"))
+    return np.frombuffer(r.stdout, "<i2").astype(np.float64) / 32767, float(pts[0]) if pts else 0.0
+
+
+def align_to_zero(x: np.ndarray, t0: float, n: int, sr: int = SR) -> np.ndarray:
+    """Samples placed on a time axis that starts at 0 s, zero-padded or cut to length n."""
+    k = int(round(t0 * sr))
+    y = np.concatenate([np.zeros(k), x]) if k >= 0 else x[-k:]
+    return np.pad(y, (0, max(0, n - y.size)))[:n]
+
+
+def integrated_loudness(path: str | Path) -> dict:
+    """EBU R128 integrated loudness (LUFS) and sample peak (dBFS) from FFmpeg's ebur128 filter."""
+    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=sample",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    tail = r.stderr[r.stderr.rfind("Summary:"):] if "Summary:" in r.stderr else ""
+    i = re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", tail)
+    pk = re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", tail)
+    to_f = lambda m: None if m is None or "inf" in m.group(1) else float(m.group(1))
+    return {"lufs": to_f(i), "sample_peak_dbfs": to_f(pk), "filter": "ebur128=peak=sample"}
+
+
 def tone_onsets_wav(path: str | Path, events=EVENT_TIMES) -> list[float]:
     """Locate the marker tones in a WAV file (time zero at its first sample)."""
     x, _ = read_wav(path)

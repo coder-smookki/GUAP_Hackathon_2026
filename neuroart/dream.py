@@ -48,14 +48,19 @@ def join_windows(windows: list[np.ndarray], fade: int = FADE) -> tuple[np.ndarra
 
 
 def relative_theta(x: np.ndarray, grid: np.ndarray, fs: int = FS) -> np.ndarray:
-    """Relative 4-8 Hz power in sliding 2 s Hann windows (step 5), smoothed and interpolated to the grid."""
+    """Relative 4-8 Hz power in sliding 2 s Hann windows (step 5), smoothed and interpolated to the grid.
+
+    A window without power in 1-40 Hz (flat channel) contributes 0 instead of 0/0.
+    """
     win = np.hanning(251)[:-1]
     starts = np.arange(0, x.shape[1] - 250 + 1, 5)
     seg = np.stack([x[:, s:s + 250] for s in starts])
     seg = seg - seg.mean(-1, keepdims=True)
     p = np.abs(np.fft.rfft(seg * win, axis=-1)) ** 2
     f = np.fft.rfftfreq(250, 1 / fs)
-    rel = (p[..., (f >= 4) & (f < 8)].sum(-1) / p[..., (f >= 1) & (f < 40)].sum(-1)).mean(-1)
+    num = p[..., (f >= 4) & (f < 8)].sum(-1)
+    den = p[..., (f >= 1) & (f < 40)].sum(-1)
+    rel = np.divide(num, den, out=np.zeros_like(num), where=den > 0).mean(-1)
     k = max(1, int(round(SMOOTH_S * fs / 5)))
     pad = np.pad(rel, (k // 2, k - 1 - k // 2), mode="edge")
     smooth = np.convolve(pad, np.ones(k) / k, mode="valid")

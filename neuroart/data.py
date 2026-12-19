@@ -39,6 +39,10 @@ class ModuleData:
         """Allow reading test signals; called only by the final-run guard."""
         self._test_unlocked = True
 
+    def lock_test(self) -> None:
+        """Forbid reading test signals again; called by the final-run guard on exit."""
+        self._test_unlocked = False
+
     def rows(self, table: str) -> list[dict]:
         """Return all rows of ``<table>.csv`` as dictionaries."""
         with open(self.root / f"{table}.csv", encoding="utf-8-sig") as f:

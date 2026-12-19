@@ -8,6 +8,17 @@ bins are left unchanged. Each batch uses every donor once in a new random
 order. The comparison generator sums three donors of the same state from three
 different people, each with its own random phases, divided by sqrt(3).
 
+Experimental generators, selectable by name and never used by ``final``:
+``mix2_people`` is the same mix with two donors from two people divided by
+sqrt(2); ``mix_bk`` takes every donor once per batch as the main donor and adds
+two of its nine nearest donors of the same state, picked at random. Nearness
+is the Euclidean distance between per-channel log band powers (1-4, 4-8, 8-13,
+13-20, 20-30 and 30-40 Hz from the Fourier amplitudes) z-scored over the
+donor pool. The complex spectra are summed with amplitude weights sqrt(0.75),
+sqrt(0.15) and sqrt(0.10), each donor with its own random phases shared by its
+channels. In every generator the phase factors of the DC and Nyquist bins are
+1, so these bins stay real.
+
 Evaluation follows README of module 3: JSD (base 2, 79 bins 1..40 Hz) between
 normalised mean PSDs, a real-versus-synthetic discriminator (common.model on
 20 log band powers and 45 channel correlations), and the change of three-class
@@ -16,6 +27,12 @@ train to validation (pilot), leave-one-person-out over the 11 train people with
 the generator refitted inside each split, and a discriminator trained on
 control people only. Copy checks measure closeness of synthetic windows to the
 train windows.
+
+``study`` runs the pre-registered comparison of all generators over seeds
+0-29 and the fixed seed on identical data: the audit protocol on the three
+validation people (Acc on 30 real and 30 synthetic windows, balanced accuracy
+on 30 real and 110 synthetic) and leave-one-person-out over the train people.
+``stand_export`` turns its result into the dashboard data file.
 """
 from __future__ import annotations
 
@@ -32,7 +49,7 @@ from sklearn.metrics import confusion_matrix, f1_score
 
 from . import SEED
 from .data import FS, SCHEME_HBN, ModuleData
-from .guard import FinalRun, write_json
+from .guard import FinalRun, code_version, environment, now_msk, write_json
 from .numerics import assert_finite, call_checked, fit_checked
 from .organizer import common_digest, load_common
 
@@ -41,7 +58,35 @@ CLASSES = ("rest", "focus", "movie")
 N_PER_STATE = 55
 N_SAMPLES = 250
 VALIDATION_SEEDS = tuple(range(10))
+STUDY_SEEDS = tuple(range(30))
 IU = np.triu_indices(10, 1)
+DEFAULT_GENERATOR = "phase_surrogate"
+LEGACY_COMPARED = ("phase_surrogate", "mix3_people")
+BK_WEIGHTS = (0.75, 0.15, 0.10)
+N_NEAR = 9
+SIGNATURE_BANDS = ((1, 4), (4, 8), (8, 13), (13, 20), (20, 30), (30, 40))
+JURY_PROTOCOL = "неизвестен"
+CRITERION = ("A generator is accepted as an improvement over the submitted one (phase_surrogate) only if all hold "
+             "under the fixed protocol, seeds 0-29 on identical data: (1) median over seeds of dF1 on the 3 validation "
+             "people is strictly higher than the submitted generator's median; (2) median over seeds of pooled dF1 in "
+             "leave-one-person-out over the 11 train people (generator refitted without the held-out person) is strictly "
+             "higher than the submitted generator's median; (3) mean JSD over seeds <= 0.02; (4) mean Acc 30+30 over "
+             "seeds <= 0.55; (5) 0 exact duplicates among the 330 windows and against train at seed 20261219. "
+             "Seed 20261219 is reported but not used for the decision. The submitted generator stays the default for "
+             "reproducing the hand-in whatever the outcome. Written before the first run of the new generators.")
+JSD_MAX = 0.02
+ACC_MAX = 0.55
+
+
+def random_phases(rng: np.random.Generator, shape) -> np.ndarray:
+    """Phase factors exp(2*pi*i*u), u uniform on [0, 1), last axis = frequency; DC and Nyquist factors are 1.
+
+    N_SAMPLES is even, so the last rfft bin is the Nyquist bin and both edge
+    bins of a real window are real; a factor of 1 keeps them real.
+    """
+    ph = np.exp(2j * np.pi * rng.random(shape))
+    ph[..., [0, -1]] = 1
+    return ph
 
 
 class PhaseSurrogate:
@@ -57,8 +102,7 @@ class PhaseSurrogate:
         """Return n windows and the donor index of each (one row per donor in the list)."""
         size = len(self.spec)
         idx = np.concatenate([rng.permutation(size) for _ in range(-(-n // size))])[:n]
-        ph = np.exp(2j * np.pi * rng.random((n, 1, self.spec.shape[-1])))
-        ph[..., [0, -1]] = 1
+        ph = random_phases(rng, (n, 1, self.spec.shape[-1]))
         x = np.fft.irfft(self.spec[idx] * ph, n=N_SAMPLES).astype(np.float32)
         return x, idx[:, None]
 
@@ -83,13 +127,83 @@ class ThreePersonMix:
             for j, g in enumerate(chosen):
                 d = rng.choice(np.flatnonzero(self.groups == g))
                 donors[i, j] = d
-                ph = np.exp(2j * np.pi * rng.random((1, self.spec.shape[-1])))
-                ph[..., [0, -1]] = 1
+                ph = random_phases(rng, (1, self.spec.shape[-1]))
                 out[i] += self.spec[d] * ph / np.sqrt(len(chosen))
         return np.fft.irfft(out, n=N_SAMPLES).astype(np.float32), donors
 
 
-GENERATORS = {"phase_surrogate": PhaseSurrogate, "mix3_people": ThreePersonMix}
+class TwoPersonMix(ThreePersonMix):
+    """Sum of two donors of one state from two different people with independent phases, divided by sqrt(2)."""
+
+    name = "mix2_people"
+
+    def __init__(self, pool: np.ndarray, groups: np.ndarray, k: int = 2):
+        super().__init__(pool, groups, k)
+
+
+def spectral_signature(spec: np.ndarray) -> np.ndarray:
+    """Per-channel log band powers (SIGNATURE_BANDS) from rfft coefficients of 250-sample windows, one row per window."""
+    f = np.fft.rfftfreq(N_SAMPLES, 1 / FS)
+    p = np.abs(spec) ** 2
+    bands = np.stack([p[..., (f >= a) & (f < b)].sum(-1) for a, b in SIGNATURE_BANDS], -1)
+    return np.log(bands + 1e-12).reshape(len(spec), -1)
+
+
+def nearest_donors(spec: np.ndarray, k: int) -> np.ndarray:
+    """For each window, the k nearest other windows by Euclidean distance of z-scored spectral signatures."""
+    s = spectral_signature(spec)
+    z = (s - s.mean(0)) / (s.std(0) + 1e-9)
+    d = ((z[:, None] - z[None]) ** 2).sum(-1)
+    np.fill_diagonal(d, np.inf)
+    return np.argsort(d, axis=1, kind="stable")[:, :k]
+
+
+class NeighbourMix:
+    """Main donor plus two of its nine spectrally nearest donors of the same state, power weights 0.75, 0.15, 0.10."""
+
+    name = "mix_bk"
+
+    def __init__(self, pool: np.ndarray, groups: np.ndarray, k_near: int = N_NEAR, weights=BK_WEIGHTS):
+        self.spec = np.fft.rfft(np.asarray(pool))
+        self.groups = np.asarray(groups)
+        if len(self.spec) < 3:
+            raise ValueError("mix_bk needs at least three donors of a state")
+        self.near = nearest_donors(self.spec, min(k_near, len(self.spec) - 1))
+        self.amp = np.sqrt(np.asarray(weights, dtype=float))
+
+    def sample(self, rng: np.random.Generator, n: int):
+        """Return n windows and the three donor indices of each (main donor first, then weights 0.15 and 0.10)."""
+        size = len(self.spec)
+        idx = np.concatenate([rng.permutation(size) for _ in range(-(-n // size))])[:n]
+        pick = np.stack([rng.choice(self.near.shape[1], size=2, replace=False) for _ in range(n)])
+        donors = np.c_[idx, self.near[idx[:, None], pick]]
+        ph = random_phases(rng, (n, len(self.amp), 1, self.spec.shape[-1]))
+        mix = (self.amp[None, :, None, None] * self.spec[donors] * ph).sum(1)
+        return np.fft.irfft(mix, n=N_SAMPLES).astype(np.float32), donors
+
+
+GENERATORS = {"phase_surrogate": PhaseSurrogate, "mix3_people": ThreePersonMix,
+              "mix2_people": TwoPersonMix, "mix_bk": NeighbourMix}
+METHODS = {"submitted": "phase_surrogate", "mix3": "mix3_people", "two_donor": "mix2_people", "mix_bk": "mix_bk"}
+METHOD_NAMES = {"submitted": "Сданный генератор (seed 20261219)",
+                "mix3": "Смесь трёх доноров от трёх людей",
+                "two_donor": "Смесь двух доноров от двух людей",
+                "mix_bk": "Смесь трёх доноров (2 из 9 ближайших)"}
+
+
+def resolve_method(method: str) -> str:
+    """Generator name for a method id (METHODS) or a generator name."""
+    if method in METHODS:
+        return METHODS[method]
+    if method in GENERATORS:
+        return method
+    raise ValueError(f"unknown synthesis method {method!r}; choose from {sorted({*METHODS, *GENERATORS})}")
+
+
+def method_id(method: str) -> str:
+    """Method id (METHODS key) for a method id or a generator name."""
+    gen = resolve_method(method)
+    return next(k for k, v in METHODS.items() if v == gen)
 
 
 def make_batches(gen_name: str, x: np.ndarray, y: np.ndarray, g: np.ndarray, seed: int, n: int = N_PER_STATE):
@@ -108,6 +222,13 @@ def make_batches(gen_name: str, x: np.ndarray, y: np.ndarray, g: np.ndarray, see
     b = np.array(batches, dtype=np.float32)
     assert_finite(b, name="synthetic")
     return b, np.array(donors)
+
+
+def fold_batches(gen_name: str, x: np.ndarray, y: np.ndarray, g: np.ndarray, train, seed: int, n: int = N_PER_STATE):
+    """Batches whose donors are the rest and focus rows of the training part only; donor indices refer to rows of x."""
+    rows = np.flatnonzero(np.asarray(train, dtype=bool) & np.isin(y, STATES))
+    b, d = make_batches(gen_name, x[rows], y[rows], g[rows], seed, n)
+    return b, rows[d]
 
 
 @lru_cache(maxsize=4)
@@ -291,9 +412,28 @@ def figures(out: Path, x, y, v, w, b, gen_name: str) -> list[str]:
     return [str(p1), str(p2), str(p3)]
 
 
-def validate(module_dir: Path, out: Path) -> dict:
-    """Compare generators under all protocols on train and validation only."""
+def validate(module_dir: Path, out: Path, method: str | None = None) -> dict:
+    """Validation mode on train and validation only.
+
+    Without ``method`` the submitted comparison of phase_surrogate and
+    mix3_people runs unchanged. With a method id or generator name the
+    pre-registered study compares it with the submitted generator; ``all``
+    compares every generator. Study files go to validation/m32/study_<method>.
+    """
     md = ModuleData(module_dir)
+    if method is None:
+        return _compare_legacy(md, out)
+    methods = list(METHODS) if method == "all" else list(dict.fromkeys(["submitted", method_id(method)]))
+    res = study(md, methods)
+    folder = out / "validation" / "m32" / f"study_{method}"
+    write_study(res, folder / "results.json", folder / "synth.json")
+    return {"results": str(folder / "results.json"), "stand": str(folder / "synth.json"), "criterion": res["criterion"],
+            "summary": {m: {k: s[k] for k in ("jsd_mean", "acc_mean", "df1_median", "df1_median_loso", "pos", "accepted")}
+                        for m, s in res["summary"].items()}}
+
+
+def _compare_legacy(md: ModuleData, out: Path) -> dict:
+    """Compare the submitted pair of generators under all protocols (the original validation output)."""
     mdir = str(md.root)
     common = _common(mdir)
     x, y, g, _ = load_states(md, "train")
@@ -302,7 +442,7 @@ def validate(module_dir: Path, out: Path) -> dict:
     vo.mkdir(parents=True, exist_ok=True)
     people = np.unique(g)
     jobs = []
-    for gen in GENERATORS:
+    for gen in LEGACY_COMPARED:
         for seed in VALIDATION_SEEDS:
             for p in people:
                 m = g != p
@@ -311,7 +451,7 @@ def validate(module_dir: Path, out: Path) -> dict:
     res = Parallel(n_jobs=4)(delayed(evaluate)(mdir, gen, *rest) for _, gen, *rest in jobs)
     out_sum: dict = {"common_py_sha256": common_digest(mdir), "seeds": list(VALIDATION_SEEDS), "generators": {}}
     rf, vrf = y != "movie", w != "movie"
-    for gen in GENERATORS:
+    for gen in LEGACY_COMPARED:
         entry = {}
         for proto in ("loso", "pilot"):
             sel = [r for (pr, gn, *_), r in zip(jobs, res) if pr == proto and gn == gen]
@@ -355,7 +495,7 @@ def final(module_dir: Path, out: Path) -> dict:
         rf = y != "movie"
         xr, yr, gr = x[rf], y[rf], g[rf]
         idr = np.array(ids)[rf]
-        b, donors = make_batches("phase_surrogate", xr, yr, gr, SEED)
+        b, donors = make_batches(DEFAULT_GENERATOR, xr, yr, gr, SEED)
         assert b.shape == (3, 2, N_PER_STATE, 10, N_SAMPLES) and b.dtype == np.float32
         np.savez(sub / "synthetic.npz", x=b, states=np.array(STATES), fs=np.int64(FS),
                  channels=np.array(SCHEME_HBN), seed=np.int64(SEED))
@@ -380,7 +520,7 @@ def final(module_dir: Path, out: Path) -> dict:
             "streams": "SeedSequence(seed).spawn(3) for batches 1-3 (augmentation, discriminator training, check), each spawn(2) for rest and focus",
             "batch_order": list(STATES), "n_per_state": N_PER_STATE, "donor_ids": {s: idr[yr == s].tolist() for s in STATES},
             "common_py_sha256": common_digest(mdir)})
-        res = evaluate(mdir, "phase_surrogate", x, y, g, v, w, SEED)
+        res = evaluate(mdir, DEFAULT_GENERATOR, x, y, g, v, w, SEED)
         summ = summarise([res])["per_seed"][0]
         loaded = np.load(sub / "synthetic.npz", allow_pickle=False)
         assert loaded["x"].dtype == np.float32 and loaded["x"].shape == (3, 2, N_PER_STATE, 10, N_SAMPLES)
@@ -402,3 +542,334 @@ def _rel_theta_d(rest: np.ndarray, focus: np.ndarray) -> float:
         return np.log(p[..., (f >= 4) & (f < 8)].sum(-1) / p[..., (f >= 1) & (f < 40)].sum(-1)).mean(1)
     r, fo = rt(rest), rt(focus)
     return (r.mean() - fo.mean()) / np.sqrt((r.var() + fo.var()) / 2)
+
+
+def _predict(common, xa: np.ndarray, ya: np.ndarray, xt: np.ndarray) -> np.ndarray:
+    """Fit common.model on common.features of (xa, ya) and predict the windows xt."""
+    z = fit_checked(common.model(), common.features(xa), ya)
+    return np.asarray(call_checked(z.predict, common.features(xt)))
+
+
+def _f1(t, p) -> float:
+    """Three-class F1-macro with the fixed label order rest, focus, movie."""
+    return float(f1_score(t, p, labels=list(CLASSES), average="macro", zero_division=0))
+
+
+def db_spectrum(a: np.ndarray) -> np.ndarray:
+    """Mean Welch PSD of mean_psd (1..40 Hz, 0.5 Hz steps) in dB re 1 uV^2/Hz."""
+    return 10 * np.log10(mean_psd(a))
+
+
+def mean_coupling(a: np.ndarray) -> np.ndarray:
+    """Mean 10 x 10 inter-channel correlation matrix over windows."""
+    return np.mean([np.corrcoef(t) for t in a], 0)
+
+
+def pair_circ_corr(a: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """Maximum over circular shifts of the multichannel normalised correlation of a[i] with ref[i]."""
+    a0 = a - a.mean(-1, keepdims=True)
+    r0 = ref - ref.mean(-1, keepdims=True)
+    cc = np.fft.irfft((np.fft.rfft(a0) * np.fft.rfft(r0).conj()).sum(1), n=a.shape[-1])
+    return cc.max(-1) / np.sqrt((a0 ** 2).sum((1, 2)) * (r0 ** 2).sum((1, 2)))
+
+
+def score_batches(common, b: np.ndarray, x, y, v, w, gv, base_pred=None) -> dict:
+    """Audit protocol for one array of batches on held-out people (the rows of v).
+
+    Batch 1 augments common.model trained on all rows of x, batch 2 trains the
+    discriminator against the real rest and focus rows of x, batch 3 is scored
+    against the real rest and focus rows of v. Acc uses as many synthetic
+    windows per state as there are real ones (the first ones), balanced
+    accuracy uses all synthetic windows of batch 3. JSD is averaged over states.
+    """
+    n = b.shape[2]
+    if base_pred is None:
+        base_pred = _predict(common, x, y, v)
+    aug_pred = _predict(common, np.vstack([x, b[0].reshape(-1, 10, N_SAMPLES)]), np.r_[y, np.repeat(STATES, n)], v)
+    real = x[np.isin(y, STATES)]
+    disc = fit_checked(common.model(), disc_features(common, np.vstack([real, b[1].reshape(-1, 10, N_SAMPLES)])),
+                       np.repeat([0, 1], [len(real), 2 * n]))
+    vr = v[np.isin(w, STATES)]
+    yh = np.asarray(call_checked(disc.predict, disc_features(common, np.vstack([vr, b[2].reshape(-1, 10, N_SAMPLES)]))))
+    acc_real = float(np.mean(yh[: len(vr)] == 0))
+    hit = (yh[len(vr):] == 1).reshape(2, n)
+    k = [int((w == s).sum()) for s in STATES]
+    acc_syn = float(np.r_[hit[0, : k[0]], hit[1, : k[1]]].mean())
+    jsds = [jsd(mean_psd(v[w == s]), mean_psd(b[2, i])) for i, s in enumerate(STATES)]
+    f1b, f1a = _f1(w, base_pred), _f1(w, aug_pred)
+    mv = w == "movie"
+    mb, ma = int((base_pred[mv] == "movie").sum()), int((aug_pred[mv] == "movie").sum())
+    people = {str(p): _f1(w[gv == p], aug_pred[gv == p]) - _f1(w[gv == p], base_pred[gv == p]) for p in np.unique(gv)}
+    return {"jsd": float(np.mean(jsds)), "jsd_rest": jsds[0], "jsd_focus": jsds[1],
+            "acc": (acc_real + acc_syn) / 2, "ba": (acc_real + float(hit.mean())) / 2,
+            "acc_real": acc_real, "acc_syn": acc_syn, "acc_syn_all": float(hit.mean()),
+            "f1_base": f1b, "f1_aug": f1a, "df1": f1a - f1b,
+            "movie_base": mb, "movie_aug": ma, "movie_delta": ma - mb, "movie_of": int(mv.sum()),
+            "per_person": people, "pred_aug": "".join(str(p)[0] for p in aug_pred),
+            "disc_pred": "".join(str(int(p)) for p in yh),
+            "psd_db": {s: db_spectrum(b[2, i]).tolist() for i, s in enumerate(STATES)},
+            "n_unique": int(len(np.unique(b.reshape(-1, 10 * N_SAMPLES), axis=0)))}
+
+
+def _seed_run(mdir: str, gen: str, seed: int, x, y, g, v, w, gv) -> dict:
+    """One generator and one seed: audit protocol on the validation people and leave-one-person-out over train people."""
+    common = _common(mdir)
+    b, _ = fold_batches(gen, x, y, g, np.ones(len(x), dtype=bool), seed)
+    val = score_batches(common, b, x, y, v, w, gv)
+    people = np.unique(g)
+    folds = [evaluate(mdir, gen, x[g != p], y[g != p], g[g != p], x[g == p], y[g == p], seed) for p in people]
+    s = summarise(folds)["per_seed"][0]
+    loso = {"df1": s["dF1"], "f1_base": s["F1_base"], "f1_aug": s["F1_aug"], "acc": s["disc_acc"], "jsd": s["JSD"],
+            "movie_recall_delta": s["movie_recall_aug"] - s["movie_recall_base"],
+            "per_person": {str(p): _f1(r["yte"], r["pa"]) - _f1(r["yte"], r["pb"]) for p, r in zip(people, folds)},
+            "pred_base": "".join(str(c)[0] for r in folds for c in r["pb"]),
+            "pred_aug": "".join(str(c)[0] for r in folds for c in r["pa"])}
+    return {"seed": int(seed), "val": val, "loso": loso}
+
+
+def closeness(common, b: np.ndarray, donors: np.ndarray, x, y, g, v, w) -> dict:
+    """Copies, duplicates and closeness of all 330 windows to train and to their own donors (donors index rows of x)."""
+    flat = b.reshape(-1, 10, N_SAMPLES)
+    rf = np.isin(y, STATES)
+    cc = copy_checks(common, flat, x[rf], v[np.isin(w, STATES)])
+    d = donors.reshape(len(flat), -1)
+    own = np.max([pair_circ_corr(flat, x[d[:, j]]) for j in range(d.shape[1])], 0)
+    within = len(flat) - len(np.unique(flat.reshape(len(flat), -1), axis=0))
+    state_ok = all(bool(np.all(y[donors[:, i]] == s)) for i, s in enumerate(STATES))
+    usage = np.bincount(d[:, 0], minlength=len(x))[rf]
+    return {"max_circ_corr_median": cc["raw_circular_corr_median_synthetic"], "max_circ_corr_max": cc["raw_circular_corr_max_synthetic"],
+            "real_other_circ_corr_median": cc["raw_circular_corr_median_real_other_people"],
+            "donor_circ_corr_median": float(np.median(own)), "donor_circ_corr_max": float(own.max()),
+            "nn_distance_ratio": cc["feature_nn_distance_ratio"], "share_closer_than_any_real": cc["share_closer_than_any_real"],
+            "exact_copies_of_train": cc["exact_copies"], "duplicates_within": int(within),
+            "duplicates": int(cc["exact_copies"] + within), "donors_same_state_train_only": bool(state_ok and rf[d].all()),
+            "donor_windows": int(len(np.unique(d))), "donor_people": int(len(np.unique(g[d]))),
+            "main_donor_uses": {"min": int(usage.min()), "max": int(usage.max())},
+            "max_abs_uV": float(np.abs(flat).max()), "share_windows_above_150uV": float(np.mean(np.abs(flat).max((1, 2)) > 150)),
+            "rest_vs_focus_relative_theta_d": float(_rel_theta_d(b[2, 0], b[2, 1]))}
+
+
+def score_file(common, path: Path, x, y, v, w, gv, base_pred=None) -> dict:
+    """Audit protocol for a stored synthetic.npz (loaded without pickles) plus format and copy checks."""
+    with np.load(path, allow_pickle=False) as z:
+        arr = z["x"]
+        meta = {"states": [str(s) for s in z["states"]], "channels": [str(c) for c in z["channels"]],
+                "fs": int(z["fs"]), "seed": int(z["seed"]), "dtype": str(arr.dtype), "shape": list(arr.shape)}
+    ok = (arr.shape == (3, 2, N_PER_STATE, 10, N_SAMPLES) and meta["states"] == list(STATES) and arr.dtype == np.float32
+          and tuple(meta["channels"]) == SCHEME_HBN and meta["fs"] == FS and bool(np.isfinite(arr).all()))
+    if not ok:
+        return {"path": str(path), "format_ok": False, **meta}
+    cc = copy_checks(common, arr.reshape(-1, 10, N_SAMPLES), x[np.isin(y, STATES)], v[np.isin(w, STATES)])
+    return {"path": str(path), "format_ok": True, **meta, **score_batches(common, arr, x, y, v, w, gv, base_pred),
+            "copy_checks": cc, "max_abs_uV": float(np.abs(arr).max())}
+
+
+def summarise_study(runs: dict, fixed: dict) -> dict:
+    """Per-method aggregates over seeds and the pre-registered acceptance decision against the submitted generator."""
+    out = {}
+    for m, rows in runs.items():
+        val = {k: np.array([r["val"][k] for r in rows], dtype=float) for k in ("jsd", "acc", "ba", "df1", "movie_delta")}
+        lo = {k: np.array([r["loso"][k] for r in rows], dtype=float) for k in ("df1", "acc", "jsd")}
+        out[m] = {"jsd_mean": float(val["jsd"].mean()), "jsd_sd": float(val["jsd"].std()),
+                  "acc_mean": float(val["acc"].mean()), "acc_sd": float(val["acc"].std()), "ba_mean": float(val["ba"].mean()),
+                  "df1_median": float(np.median(val["df1"])), "df1_mean": float(val["df1"].mean()), "df1_sd": float(val["df1"].std()),
+                  "df1_min": float(val["df1"].min()), "df1_max": float(val["df1"].max()),
+                  "pos": int((val["df1"] > 0).sum()), "top": int((val["df1"] >= 0.05).sum()), "of": len(rows),
+                  "movie_delta_mean": float(val["movie_delta"].mean()), "movie_delta_neg": int((val["movie_delta"] < 0).sum()),
+                  "df1_median_loso": float(np.median(lo["df1"])), "df1_mean_loso": float(lo["df1"].mean()),
+                  "df1_sd_loso": float(lo["df1"].std()), "pos_loso": int((lo["df1"] > 0).sum()),
+                  "acc_mean_loso": float(lo["acc"].mean()), "jsd_mean_loso": float(lo["jsd"].mean())}
+    ref = out["submitted"]
+    for m, s in out.items():
+        cond = {"df1_median_above_submitted": s["df1_median"] > ref["df1_median"],
+                "df1_median_loso_above_submitted": s["df1_median_loso"] > ref["df1_median_loso"],
+                "jsd_mean_le_0_02": s["jsd_mean"] <= JSD_MAX, "acc_mean_le_0_55": s["acc_mean"] <= ACC_MAX,
+                "no_duplicates": fixed[m]["closeness"]["duplicates"] == 0}
+        s["conditions"] = {k: bool(v) for k, v in cond.items()}
+        s["baseline"] = m == "submitted"
+        s["accepted"] = bool(m != "submitted" and all(cond.values()))
+    return out
+
+
+def _person_table(runs: list, key: str, label: str, order: list) -> list:
+    """Per-person dF1 over seeds: mean, median, positive runs."""
+    rows = []
+    for i, p in enumerate(order):
+        d = np.array([r[key]["per_person"][p] for r in runs])
+        rows.append({"person": f"{label}{i + 1}", "df1_mean": float(d.mean()), "df1_median": float(np.median(d)),
+                     "pos": int((d > 0).sum()), "neg": int((d < 0).sum()), "of": len(d)})
+    return rows
+
+
+def study(md: ModuleData, methods=tuple(METHODS), seeds=STUDY_SEEDS, fixed_seed: int = SEED, n_jobs: int = 2,
+          external: dict | None = None) -> dict:
+    """Pre-registered comparison (CRITERION) of generators on train and validation only.
+
+    Every method runs on the same windows and the same seeds; the submitted
+    generator is always included as the reference. ``external`` maps a name
+    to a stored synthetic.npz that is scored with the same protocol.
+    """
+    mdir = str(md.root)
+    common = _common(mdir)
+    x, y, g, ids = load_states(md, "train")
+    v, w, gv, vids = load_states(md, "validation")
+    methods = list(dict.fromkeys(["submitted", *[method_id(m) for m in methods]]))
+    seeds = [int(s) for s in seeds]
+    tasks = [(m, s) for m in methods for s in seeds]
+    done = Parallel(n_jobs=n_jobs)(delayed(_seed_run)(mdir, METHODS[m], s, x, y, g, v, w, gv) for m, s in tasks)
+    runs = {m: [r for (mm, _), r in zip(tasks, done) if mm == m] for m in methods}
+    base_pred = _predict(common, x, y, v)
+    rf, vrf = np.isin(y, STATES), np.isin(w, STATES)
+    fixed, batches = {}, {}
+    for m in methods:
+        b, donors = fold_batches(METHODS[m], x, y, g, np.ones(len(x), dtype=bool), fixed_seed)
+        batches[m] = b
+        fixed[m] = {"seed": int(fixed_seed), **score_batches(common, b, x, y, v, w, gv, base_pred),
+                    "closeness": closeness(common, b, donors, x, y, g, v, w)}
+    outer = {}
+    for name, path in (external or {}).items():
+        sc = score_file(common, Path(path), x, y, v, w, gv, base_pred)
+        if sc.get("format_ok"):
+            with np.load(path, allow_pickle=False) as z:
+                sc["identical_to"] = [m for m in methods if int(z["seed"]) == fixed_seed and np.array_equal(z["x"], batches[m])]
+        outer[name] = sc
+    freq = (np.arange(2, 81) * 0.5).tolist()
+    pct = {m: {s: np.percentile([r["val"]["psd_db"][s] for r in runs[m]], [10, 50, 90], axis=0) for s in STATES} for m in methods}
+    real_c = {s: mean_coupling(v[w == s]) for s in STATES}
+    train_c = {s: mean_coupling(x[y == s]) for s in STATES}
+    syn_c = {m: {s: mean_coupling(batches[m][2, i]) for i, s in enumerate(STATES)} for m in methods}
+    vp, tp = sorted({str(p) for p in gv}), sorted({str(p) for p in g})
+    return {"generated": now_msk(), "code": code_version(), "environment": environment(), "common_py_sha256": common_digest(mdir),
+            "criterion": CRITERION, "jury_protocol": JURY_PROTOCOL, "thresholds": {"jsd_max": JSD_MAX, "acc_max": ACC_MAX},
+            "protocol": {"validation": "generator on 110 train rest/focus windows of 11 people; dF1 of common.model on 45 validation windows "
+                                       "(3 people) after adding batch 1; discriminator on 110 real train + 110 batch-2 windows; Acc on 30 "
+                                       "validation rest/focus + first 15 per state of batch 3; BA on 30 real + 110 batch 3; JSD validation vs batch 3",
+                         "loso": "11 folds over train people; generator and classifiers refitted without the held-out person; "
+                                 "dF1 on the pooled 165 held-out predictions per seed",
+                         "seeds": seeds, "fixed_seed": int(fixed_seed), "batches": "1 augments train, 2 trains the discriminator, 3 is the control"},
+            "data": {"train_windows": len(x), "train_people": len(tp), "validation_windows": len(v), "validation_people": len(vp),
+                     "train_ids": list(ids), "train_labels": y.tolist(), "train_groups": g.tolist(),
+                     "validation_ids": list(vids), "validation_labels": w.tolist(), "validation_groups": gv.tolist(),
+                     "validation_people_order": vp, "train_people_order": tp},
+            "methods": methods, "generators": {m: METHODS[m] for m in methods},
+            "base_pred_validation": "".join(str(p)[0] for p in base_pred),
+            "runs": runs, "fixed": fixed, "summary": summarise_study(runs, fixed), "external": outer,
+            "persons": {m: {"validation": _person_table(runs[m], "val", "V", vp), "loso": _person_table(runs[m], "loso", "T", tp)}
+                        for m in methods},
+            "spectra": {"freq": freq, "real": {s: db_spectrum(v[w == s]).tolist() for s in STATES},
+                        "real_train": {s: db_spectrum(x[y == s]).tolist() for s in STATES},
+                        "synthetic": {m: {s: fixed[m]["psd_db"][s] for s in STATES} for m in methods},
+                        "spread": {m: {s: {"p10": pct[m][s][0].tolist(), "p50": pct[m][s][1].tolist(), "p90": pct[m][s][2].tolist()}
+                                       for s in STATES} for m in methods}},
+            "coupling": {"channels": list(SCHEME_HBN), "real": {s: real_c[s].tolist() for s in STATES},
+                         "real_train": {s: train_c[s].tolist() for s in STATES},
+                         "synthetic": {m: {s: syn_c[m][s].tolist() for s in STATES} for m in methods},
+                         "mae_vs_validation": {m: {s: float(np.abs(syn_c[m][s] - real_c[s])[IU].mean()) for s in STATES} for m in methods},
+                         "mae_vs_train": {m: {s: float(np.abs(syn_c[m][s] - train_c[s])[IU].mean()) for s in STATES} for m in methods},
+                         "mae_train_vs_validation": {s: float(np.abs(train_c[s] - real_c[s])[IU].mean()) for s in STATES}},
+            "waveforms": {"fs": FS, "real": {s: v[w == s][0].tolist() for s in STATES},
+                          "synthetic": {m: {s: batches[m][2, i, 0].tolist() for i, s in enumerate(STATES)} for m in methods}}}
+
+
+def _plain(obj, digits: int | None = None):
+    """Convert NumPy scalars and arrays to JSON types, optionally rounding floats."""
+    if isinstance(obj, dict):
+        return {str(k): _plain(v, digits) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, np.ndarray)):
+        return [_plain(v, digits) for v in (obj.tolist() if isinstance(obj, np.ndarray) else obj)]
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        return round(float(obj), digits) if digits is not None else float(obj)
+    return obj
+
+
+def _num(v: float, sign: bool = False) -> str:
+    """Number with a decimal comma for Russian UI text."""
+    return (f"{v:+.4f}" if sign else f"{v:.4f}").replace(".", ",")
+
+
+def verdict(s: dict, ref: dict) -> str:
+    """Short Russian verdict for one method computed from its summary and the submitted generator's summary."""
+    if s["baseline"]:
+        return (f"Сданный генератор, используется по умолчанию. Медиана ΔF1 {_num(s['df1_median'], True)} "
+                f"(LOSO {_num(s['df1_median_loso'], True)}), JSD {_num(s['jsd_mean'])}, Acc {_num(s['acc_mean'])}")
+    c, fails = s["conditions"], []
+    if not c["df1_median_above_submitted"]:
+        fails.append(f"медиана ΔF1 на validation {_num(s['df1_median'], True)} не выше {_num(ref['df1_median'], True)}")
+    if not c["df1_median_loso_above_submitted"]:
+        fails.append(f"медиана ΔF1 в LOSO {_num(s['df1_median_loso'], True)} не выше {_num(ref['df1_median_loso'], True)}")
+    if not c["jsd_mean_le_0_02"]:
+        fails.append(f"JSD {_num(s['jsd_mean'])} больше {_num(JSD_MAX)}")
+    if not c["acc_mean_le_0_55"]:
+        fails.append(f"Acc {_num(s['acc_mean'])} больше {_num(ACC_MAX)}")
+    if not c["no_duplicates"]:
+        fails.append("есть повторы окон")
+    if not fails:
+        return (f"Принят как экспериментальный: медиана ΔF1 {_num(s['df1_median'], True)} против "
+                f"{_num(ref['df1_median'], True)}, LOSO {_num(s['df1_median_loso'], True)} против "
+                f"{_num(ref['df1_median_loso'], True)}, JSD {_num(s['jsd_mean'])}, Acc {_num(s['acc_mean'])}")
+    return "Не принят: " + "; ".join(fails)
+
+
+def stand_export(res: dict) -> dict:
+    """Dashboard data contract (R/stand/synth.json) from a study result; every number comes from ``res``."""
+    ms = res["methods"]
+    sp, cp, fx = res["spectra"], res["coupling"], res["fixed"]
+    keys = ("jsd", "acc", "ba", "df1", "movie_delta")
+    summ = {m: {**res["summary"][m], "verdict": verdict(res["summary"][m], res["summary"]["submitted"])} for m in ms}
+    return _plain({
+        "generated": res["generated"], "code": res["code"], "criterion": res["criterion"], "jury_protocol": res["jury_protocol"],
+        "freq": sp["freq"], "states": list(STATES), "channels": cp["channels"],
+        "thresholds": {"jsd": JSD_MAX, "acc": ACC_MAX},
+        "methods": [{"id": m, "name": METHOD_NAMES[m], "generator": METHODS[m], "selected": m == "submitted",
+                     "experimental": m != "submitted", "accepted": summ[m]["accepted"], "verdict": summ[m]["verdict"]}
+                    for m in ms],
+        "fixed": {m: {"seed": fx[m]["seed"], **{k: fx[m][k] for k in (*keys, "movie_base", "movie_aug", "movie_of", "f1_base", "f1_aug")}}
+                  for m in ms},
+        "seeds": {m: [{"seed": r["seed"], **{k: r["val"][k] for k in keys}, "df1_loso": r["loso"]["df1"], "acc_loso": r["loso"]["acc"]}
+                      for r in res["runs"][m]] for m in ms},
+        "summary": summ,
+        "spectra": {"freq": sp["freq"], "real": sp["real"], **{m: sp["synthetic"][m] for m in ms}},
+        "spread": sp["spread"],
+        "coupling": {"channels": cp["channels"], "real": cp["real"], **{m: cp["synthetic"][m] for m in ms}},
+        "coupling_mae": {m: cp["mae_vs_validation"][m] for m in ms},
+        "closeness": {m: fx[m]["closeness"] for m in ms},
+        "persons": res["persons"],
+        "waveforms": {"fs": res["waveforms"]["fs"], "real": _plain(res["waveforms"]["real"], 1),
+                      **_plain(res["waveforms"]["synthetic"], 1)},
+        "n": {"train_windows": res["data"]["train_windows"], "train_people": res["data"]["train_people"],
+              "validation_windows": res["data"]["validation_windows"], "validation_people": res["data"]["validation_people"],
+              "synthetic_per_state": N_PER_STATE, "seeds": len(res["protocol"]["seeds"]), "fixed_seed": res["protocol"]["fixed_seed"]},
+        "notes": {"spectra": "Средний спектр Уэлча, окно 250 отсчётов, 1-40 Гц с шагом 0,5 Гц, дБ относительно 1 мкВ²/Гц. "
+                             "Реальные - окна validation (3 человека), синтетические - партия 3 при seed 20261219, "
+                             "разброс - 10-й и 90-й процентили по seed 0-29",
+                  "coupling": "Средняя корреляция между 10 каналами по окнам; реальные - validation, синтетические - партия 3",
+                  "acc": "Acc 30+30: 30 реальных окон validation и по 15 первых окон партии 3 на состояние; BA 30+110: все 110 окон партии 3",
+                  "df1": "Изменение F1-macro модели common.py на 45 окнах validation после добавления партии 1; "
+                         "df1_loso - то же при исключении каждого из 11 человек train",
+                  "movie": "movie_delta - изменение числа верно распознанных окон фильма из 15",
+                  "persons": "V1-V3 - люди validation, T1-T11 - люди train в порядке кодов; показан ΔF1 по seed 0-29"},
+    }, 6)
+
+
+def write_study(res: dict, results_path: Path, stand_path: Path) -> None:
+    """Write the full study result and its dashboard export as JSON."""
+    write_json(Path(results_path), _plain(res))
+    _write_compact(Path(stand_path), stand_export(res))
+
+
+def _write_compact(path: Path, obj) -> None:
+    """Write JSON without indentation (the dashboard export), creating parent folders."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+
+
+def export_from_results(results_path: Path, stand_path: Path) -> dict:
+    """Rebuild the dashboard export from a stored study results.json without recomputing anything."""
+    res = json.loads(Path(results_path).read_text(encoding="utf-8"))
+    out = stand_export(res)
+    _write_compact(Path(stand_path), out)
+    return out

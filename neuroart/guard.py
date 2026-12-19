@@ -89,6 +89,8 @@ class FinalRun:
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        for m in self.modules:
+            m.lock_test()
         reads = sorted({r for m in self.modules for r in m.test_reads})
         record = {"task": self.task, "started": self.started, "finished": now_msk(), "ok": exc_type is None,
                   "error": repr(exc) if exc else None, "test_signals_read": len(reads), "seed": self.seed,
