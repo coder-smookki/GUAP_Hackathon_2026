@@ -16,8 +16,14 @@ is the Euclidean distance between per-channel log band powers (1-4, 4-8, 8-13,
 13-20, 20-30 and 30-40 Hz from the Fourier amplitudes) z-scored over the
 donor pool. The complex spectra are summed with amplitude weights sqrt(0.75),
 sqrt(0.15) and sqrt(0.10), each donor with its own random phases shared by its
-channels. In every generator the phase factors of the DC and Nyquist bins are
-1, so these bins stay real.
+channels. ``mix2_094`` mean-centres every donor per channel, takes the main
+donor from a fresh permutation as the submitted generator does and a second
+donor of the same state from another person, gives each its own random phases
+shared by its channels, sums the spectra with amplitude weights sqrt(0.94) and
+sqrt(0.06) and clips the result to +-150 uV; ``mix2_094_noclip`` (no clip) and
+``mix2_094_single`` (weights 1 and 0) are its one-factor ablations with the
+same random stream. In every generator the phase factors of the DC and Nyquist
+bins are 1, so these bins stay real.
 
 Evaluation follows README of module 3: JSD (base 2, 79 bins 1..40 Hz) between
 normalised mean PSDs, a real-versus-synthetic discriminator (common.model on
@@ -63,6 +69,8 @@ IU = np.triu_indices(10, 1)
 DEFAULT_GENERATOR = "phase_surrogate"
 LEGACY_COMPARED = ("phase_surrogate", "mix3_people")
 BK_WEIGHTS = (0.75, 0.15, 0.10)
+PAIR_WEIGHTS = (0.94, 0.06)
+CLIP_UV = 150.0
 N_NEAR = 9
 SIGNATURE_BANDS = ((1, 4), (4, 8), (8, 13), (13, 20), (20, 30), (30, 40))
 JURY_PROTOCOL = "неизвестен"
@@ -182,13 +190,72 @@ class NeighbourMix:
         return np.fft.irfft(mix, n=N_SAMPLES).astype(np.float32), donors
 
 
+class WeightedPairMix:
+    """Two mean-centred donors of one state with independent phases, power weights 0.94 and 0.06, clipped to +-150 uV.
+
+    The main donor comes from a fresh permutation of the pool, as in the
+    submitted generator; the second donor is drawn from windows of another
+    person (any other window if the pool has one person only).
+    """
+
+    name = "mix2_094"
+    weights = PAIR_WEIGHTS
+    clip = CLIP_UV
+
+    def __init__(self, pool: np.ndarray, groups: np.ndarray):
+        a = np.asarray(pool, dtype=float)
+        self.spec = np.fft.rfft(a - a.mean(-1, keepdims=True))
+        self.groups = np.asarray(groups)
+        if len(self.spec) < 2:
+            raise ValueError(f"{self.name} needs at least two donors of a state")
+        self.amp = np.sqrt(np.asarray(self.weights, dtype=float))
+
+    def second_donor(self, rng: np.random.Generator, main: int) -> int:
+        """A donor of another person than ``main``, or any other donor when the pool holds one person."""
+        other = np.flatnonzero(self.groups != self.groups[main])
+        if len(other) == 0:
+            other = np.delete(np.arange(len(self.spec)), main)
+        return int(rng.choice(other))
+
+    def sample(self, rng: np.random.Generator, n: int):
+        """Return n windows and the two donor indices of each (main donor first)."""
+        size = len(self.spec)
+        idx = np.concatenate([rng.permutation(size) for _ in range(-(-n // size))])[:n]
+        donors = np.c_[idx, [self.second_donor(rng, d) for d in idx]]
+        ph = random_phases(rng, (n, 2, 1, self.spec.shape[-1]))
+        x = np.fft.irfft((self.amp[None, :, None, None] * self.spec[donors] * ph).sum(1), n=N_SAMPLES)
+        if self.clip is not None:
+            x = np.clip(x, -self.clip, self.clip)
+        return x.astype(np.float32), donors
+
+
+class WeightedPairMixNoClip(WeightedPairMix):
+    """Ablation of mix2_094 without the +-150 uV clip; same random stream."""
+
+    name = "mix2_094_noclip"
+    clip = None
+
+
+class WeightedPairMixSingle(WeightedPairMix):
+    """Ablation of mix2_094 with amplitude weights 1 and 0: one centred donor, clipped; same random stream."""
+
+    name = "mix2_094_single"
+    weights = (1.0, 0.0)
+
+
 GENERATORS = {"phase_surrogate": PhaseSurrogate, "mix3_people": ThreePersonMix,
-              "mix2_people": TwoPersonMix, "mix_bk": NeighbourMix}
-METHODS = {"submitted": "phase_surrogate", "mix3": "mix3_people", "two_donor": "mix2_people", "mix_bk": "mix_bk"}
+              "mix2_people": TwoPersonMix, "mix_bk": NeighbourMix, "mix2_094": WeightedPairMix,
+              "mix2_094_noclip": WeightedPairMixNoClip, "mix2_094_single": WeightedPairMixSingle}
+METHODS = {"submitted": "phase_surrogate", "mix3": "mix3_people", "two_donor": "mix2_people", "mix_bk": "mix_bk",
+           "mix2_094": "mix2_094", "mix2_094_noclip": "mix2_094_noclip", "mix2_094_single": "mix2_094_single"}
+STUDY_METHODS = ("submitted", "mix3", "two_donor", "mix_bk", "mix2_094")
 METHOD_NAMES = {"submitted": "Сданный генератор (seed 20261219)",
                 "mix3": "Смесь трёх доноров от трёх людей",
                 "two_donor": "Смесь двух доноров от двух людей",
-                "mix_bk": "Смесь трёх доноров (2 из 9 ближайших)"}
+                "mix_bk": "Смесь трёх доноров (2 из 9 ближайших)",
+                "mix2_094": "Смесь двух доноров с весами 0,94 и 0,06, ограничение 150 мкВ",
+                "mix2_094_noclip": "Абляция: смесь 0,94 и 0,06 без ограничения 150 мкВ",
+                "mix2_094_single": "Абляция: один донор (веса 1 и 0), центрирование и ограничение 150 мкВ"}
 
 
 def resolve_method(method: str) -> str:
@@ -418,12 +485,12 @@ def validate(module_dir: Path, out: Path, method: str | None = None) -> dict:
     Without ``method`` the submitted comparison of phase_surrogate and
     mix3_people runs unchanged. With a method id or generator name the
     pre-registered study compares it with the submitted generator; ``all``
-    compares every generator. Study files go to validation/m32/study_<method>.
+    compares the generators of STUDY_METHODS (ablations only by name). Study files go to validation/m32/study_<method>.
     """
     md = ModuleData(module_dir)
     if method is None:
         return _compare_legacy(md, out)
-    methods = list(METHODS) if method == "all" else list(dict.fromkeys(["submitted", method_id(method)]))
+    methods = list(STUDY_METHODS) if method == "all" else list(dict.fromkeys(["submitted", method_id(method)]))
     res = study(md, methods)
     folder = out / "validation" / "m32" / f"study_{method}"
     write_study(res, folder / "results.json", folder / "synth.json")
@@ -701,7 +768,7 @@ def _person_table(runs: list, key: str, label: str, order: list) -> list:
     return rows
 
 
-def study(md: ModuleData, methods=tuple(METHODS), seeds=STUDY_SEEDS, fixed_seed: int = SEED, n_jobs: int = 2,
+def study(md: ModuleData, methods=STUDY_METHODS, seeds=STUDY_SEEDS, fixed_seed: int = SEED, n_jobs: int = 2,
           external: dict | None = None) -> dict:
     """Pre-registered comparison (CRITERION) of generators on train and validation only.
 

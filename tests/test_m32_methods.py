@@ -188,6 +188,61 @@ class DonorTest(unittest.TestCase):
             m.NeighbourMix(x[y == "rest"], np.zeros(2))
 
 
+class PairMixTest(unittest.TestCase):
+    """mix2_094 and its ablations: format, donors, edge bins, weights and the 150 uV clip."""
+
+    def test_shape_dtype_and_fold_donors(self):
+        x, y, g = fake_windows(n_people=5)
+        held = g == "p1"
+        for gen in ("mix2_094", "mix2_094_noclip", "mix2_094_single"):
+            b, d = m.fold_batches(gen, x, y, g, ~held, 7)
+            self.assertEqual(b.shape, (3, 2, m.N_PER_STATE, 10, m.N_SAMPLES), gen)
+            self.assertEqual(b.dtype, np.float32, gen)
+            self.assertEqual(d.shape, (3, 2, m.N_PER_STATE, 2), gen)
+            self.assertFalse(np.any(held[d]), gen)
+            for si, s in enumerate(m.STATES):
+                self.assertTrue(np.all(y[d[:, si]] == s), gen)
+            self.assertTrue(np.all(g[d[..., 0]] != g[d[..., 1]]), gen)
+            pool = np.flatnonzero(~held & (y == "rest"))
+            self.assertEqual(sorted(d[0, 0, : len(pool), 0]), sorted(pool), gen)
+
+    def test_edges_weights_and_shared_stream(self):
+        x, y, g = _rest_focus(*fake_windows())
+        b, d = m.make_batches("mix2_094", x, y, g, 2)
+        b1, d1 = m.make_batches("mix2_094_single", x, y, g, 2)
+        self.assertTrue(np.array_equal(d, d1))
+        self.assertLess(np.abs(b).max(), m.CLIP_UV)
+        centred = x.astype(float) - x.astype(float).mean(-1, keepdims=True)
+        spec = np.fft.rfft(centred)
+        dd = d.reshape(-1, 2)
+        out = np.fft.rfft(b.reshape(-1, 10, m.N_SAMPLES).astype(float))
+        tol = 1e-3 * np.abs(spec).max()
+        amp = np.sqrt(np.array(m.PAIR_WEIGHTS))
+        self.assertTrue(np.allclose(out[..., 0], 0, atol=tol))
+        want = (amp[None, :, None] * spec[dd][..., -1]).sum(1)
+        self.assertTrue(np.allclose(out[..., -1], want, atol=tol))
+        self.assertTrue(np.allclose(out[..., -1].imag, 0, atol=tol))
+        one = np.fft.rfft(b1.reshape(-1, 10, m.N_SAMPLES).astype(float))
+        self.assertTrue(np.allclose(np.abs(one), np.abs(spec[dd[:, 0]]), atol=tol))
+        p = np.abs(out[..., 1:-1]) ** 2
+        self.assertGreater(np.median(np.abs(p - np.abs(one[..., 1:-1]) ** 2) / (p + 1e-9)), 0.01)
+
+    def test_clip(self):
+        x, y, g = _rest_focus(*fake_windows())
+        x = x * 60
+        a, _ = m.make_batches("mix2_094", x, y, g, 4)
+        c, _ = m.make_batches("mix2_094_noclip", x, y, g, 4)
+        self.assertLessEqual(np.abs(a).max(), m.CLIP_UV)
+        self.assertGreater(np.abs(c).max(), m.CLIP_UV)
+        inside = np.abs(c) < m.CLIP_UV
+        self.assertTrue(np.array_equal(a[inside], c[inside]))
+        self.assertTrue(np.all(a[~inside] == np.sign(c[~inside]) * np.float32(m.CLIP_UV)))
+
+    def test_too_few_donors(self):
+        with self.assertRaises(ValueError):
+            m.WeightedPairMix(np.zeros((1, 10, m.N_SAMPLES)), np.zeros(1))
+
+
 class SeedTest(unittest.TestCase):
     """Generation is a function of the seed."""
 
@@ -224,6 +279,11 @@ class DefaultTest(unittest.TestCase):
         self.assertEqual(m.resolve_method("mix_bk"), "mix_bk")
         self.assertEqual(m.resolve_method("two_donor"), "mix2_people")
         self.assertEqual(m.method_id("phase_surrogate"), "submitted")
+        for name in ("mix2_094", "mix2_094_noclip", "mix2_094_single"):
+            self.assertEqual(m.resolve_method(name), name)
+            self.assertEqual(m.method_id(name), name)
+            self.assertIn(name, m.METHOD_NAMES)
+        self.assertNotIn("mix2_094_noclip", m.STUDY_METHODS)
         with self.assertRaises(ValueError):
             m.resolve_method("unknown")
 
@@ -252,8 +312,8 @@ class StudyExportTest(unittest.TestCase):
     def test_study_and_stand_schema(self):
         with tempfile.TemporaryDirectory() as t:
             md = ModuleData(_fake_module(Path(t)))
-            res = m.study(md, methods=tuple(m.METHODS), seeds=(0, 1), fixed_seed=SEED, n_jobs=1)
-            self.assertEqual(res["methods"], ["submitted", "mix3", "two_donor", "mix_bk"])
+            res = m.study(md, seeds=(0, 1), fixed_seed=SEED, n_jobs=1)
+            self.assertEqual(res["methods"], list(m.STUDY_METHODS))
             self.assertEqual(res["data"]["train_people"], 3)
             self.assertEqual(res["data"]["validation_people"], 2)
             m.write_study(res, Path(t) / "results.json", Path(t) / "synth.json")
@@ -263,9 +323,10 @@ class StudyExportTest(unittest.TestCase):
         self.assertEqual(s["jury_protocol"], "неизвестен")
         self.assertEqual(s["criterion"], m.CRITERION)
         ids = [x["id"] for x in s["methods"]]
-        self.assertEqual(ids, ["submitted", "mix3", "two_donor", "mix_bk"])
-        self.assertEqual([x["selected"] for x in s["methods"]], [True, False, False, False])
-        self.assertEqual(s["methods"][-1]["name"], "Смесь трёх доноров (2 из 9 ближайших)")
+        self.assertEqual(ids, ["submitted", "mix3", "two_donor", "mix_bk", "mix2_094"])
+        self.assertEqual([x["selected"] for x in s["methods"]], [True, False, False, False, False])
+        self.assertEqual(s["methods"][3]["name"], "Смесь трёх доноров (2 из 9 ближайших)")
+        self.assertEqual(s["methods"][-1]["name"], m.METHOD_NAMES["mix2_094"])
         self.assertTrue(s["methods"][-1]["experimental"])
         for i in ids:
             self.assertEqual(s["fixed"][i]["seed"], SEED)
