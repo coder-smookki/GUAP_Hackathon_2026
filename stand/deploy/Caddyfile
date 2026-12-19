@@ -1,0 +1,40 @@
+{
+	admin localhost:2019
+	auto_https disable_redirects
+	https_port 8449
+	servers {
+		protocols h1 h2
+	}
+}
+
+guaphack.lumnex.online {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	root * /srv
+	encode zstd gzip
+	import csp.caddy
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "fullscreen=(self), camera=(), microphone=(), geolocation=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+	@hashed path /_next/static/* /data/* /audio/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	@worker path_regexp ^/worker\.[0-9a-f]{10}\.js$
+	header @worker Cache-Control "public, max-age=31536000, immutable"
+	@page path / /index.html /404.html *.txt
+	header @page Cache-Control "no-cache"
+	@flac path *.flac
+	header @flac Content-Type "audio/flac"
+	respond /healthz "ok" 200
+	file_server {
+		precompressed br gzip
+	}
+}

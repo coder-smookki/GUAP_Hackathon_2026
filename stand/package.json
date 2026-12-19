@@ -1,0 +1,25 @@
+{
+  "name": "priliv-next",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "data": "node scripts/prepare-data.mjs",
+    "dev": "node scripts/prepare-data.mjs && next dev",
+    "build": "node scripts/prepare-data.mjs && node scripts/worker.mjs && next build && node scripts/compress.mjs && node scripts/csp.mjs",
+    "typecheck": "tsc --noEmit",
+    "worker": "node scripts/worker.mjs",
+    "offline": "node scripts/offline.mjs"
+  },
+  "dependencies": {
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}
