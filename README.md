@@ -1,32 +1,81 @@
-# NeuroArt hackathon solution (GUAP, 19 December 2026)
+<p align="center">
+  <img src=".github/priliv.svg" alt="Прилив" width="180">
+</p>
 
-Code for the six tasks of the hackathon "NeuroArt: мозговая активность и Art-Science":
-EEG-driven video (1.1) and sound (1.2), functional state classification (2.1),
-attention index forecasting (2.2), person identification and archive search (3.1),
-and synthetic EEG with an autonomous installation video (3.2).
+<h1 align="center">Прилив</h1>
 
-The organizer data are not part of this repository. Point the commands at the
-unpacked module folders `01_Visual_Audio`, `02_Analytics` and `03_Archive_Synthesis`.
+<p align="center">
+  <a href="https://guaphack.lumnex.online"><img alt="Демостенд" src="https://img.shields.io/badge/демостенд-открыть-1AA59A?style=for-the-badge&logo=googlechrome&logoColor=white"></a>
+  <a href="#задачи-и-результаты"><img alt="Задачи: 6 из 6" src="https://img.shields.io/badge/задачи-6%20из%206-245DCC?style=for-the-badge"></a>
+  <img alt="Без сети" src="https://img.shields.io/badge/работает-без%20сети-121316?style=for-the-badge&logo=wifi&logoColor=white">
+  <img alt="NeuroArt, ГУАП 2026" src="https://img.shields.io/badge/NeuroArt-ГУАП%202026-7B61FF?style=for-the-badge">
+  <br>
+  <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white">
+  <img alt="NumPy 2.2" src="https://img.shields.io/badge/NumPy-2.2-013243?style=flat-square&logo=numpy&logoColor=white">
+  <img alt="SciPy 1.15" src="https://img.shields.io/badge/SciPy-1.15-8CAAE6?style=flat-square&logo=scipy&logoColor=white">
+  <img alt="scikit-learn 1.6" src="https://img.shields.io/badge/scikit--learn-1.6-F7931E?style=flat-square&logo=scikitlearn&logoColor=white">
+  <img alt="Matplotlib 3.10" src="https://img.shields.io/badge/Matplotlib-3.10-11557C?style=flat-square">
+  <img alt="FFmpeg 9.0.2" src="https://img.shields.io/badge/FFmpeg-9.0.2-007808?style=flat-square&logo=ffmpeg&logoColor=white">
+  <a href="#сценарий-проверки"><img alt="Тесты: 7" src="https://img.shields.io/badge/тесты-7%20пройдено-2EA043?style=flat-square"></a>
+  <img alt="Seed 20261219" src="https://img.shields.io/badge/seed-20261219-555555?style=flat-square">
+  <a href="#данные-и-лицензии"><img alt="Данные: CC0 и CC BY-SA 4.0" src="https://img.shields.io/badge/данные-CC0%20%7C%20CC%20BY--SA%204.0-92B6FF?style=flat-square"></a>
+</p>
 
-## Requirements
+<p align="center">
+  ЭЭГ звучит и светится: альфа и бета управляют волной и аккордом. Рядом распознавание состояний, прогноз индекса внимания, поиск по архиву записей и синтез новой ЭЭГ
+</p>
 
-- Python 3.12 with the pinned packages from `requirements.txt` (the organizer versions).
-- FFmpeg with libx264 and the native AAC encoder. Sync checks were made with FFmpeg 9.0.2;
-  set `NEUROART_FFMPEG` to choose a binary, otherwise `/opt/homebrew/bin/ffmpeg`, `PATH`
-  and the imageio-ffmpeg binary are tried in that order.
-- No network access is needed.
+Хакатон «NeuroArt: мозговая активность и Art-Science», ГУАП, 19 декабря 2026. Шесть задач в трёх модулях.
 
-```
+## Отчётные материалы
+
+| Что требуется | Где |
+|---|---|
+| Код решения | [`neuroart/`](neuroart/), запуск `python -m neuroart <задача>` |
+| Файлы ответов по шести задачам | Создаются запуском с `--final` в `$OUT/submission/` в форматах организаторов, см. [Выходные файлы](#выходные-файлы) |
+| Самопроверка | `python -m neuroart check`: форматы, длительности, кадры, звук, хеши манифестов, отчёт. Код в [`neuroart/check.py`](neuroart/check.py) |
+| Результаты на открытых данных | [Задачи и результаты](#задачи-и-результаты) |
+| Журнал обращений к test | `$OUT/test_access.jsonl` и манифесты `$OUT/manifests/`, раздел [Честность проверки](#честность-проверки) |
+| Демонстрация | [guaphack.lumnex.online](https://guaphack.lumnex.online), раздел [Демостенд](#демостенд) |
+| Источники данных | [Данные и лицензии](#данные-и-лицензии) |
+
+## Задачи и результаты
+
+Все числа получены нами на открытых данных и сверены с файлами результатов 19.12.2026. LOSO - проверка с исключением одного человека целиком. Validation использовалась при выборе решений, поэтому это не независимая оценка. Метрики на test считает жюри.
+
+| Задача | Как сделано | Результат |
+|---|---|---|
+| 1.1 Видео «Прилив» | Мощность альфа [8, 13) Гц и бета [13, 30] Гц тем же способом, что эталон жюри: окно Ханна 250 отсчётов, шаг 5, среднее по 10 каналам. Линейный масштаб по каждой записи без обрезки. Альфа задаёт амплитуду волны, бета - яркость | На обеих тестовых записях r = 1,000 и D = 100 % (наш расчёт по эталонной формуле). Амплитуда, измеренная на декодированных кадрах, совпадает с параметрами: r ≥ 0,999 |
+| 1.2 Звук | Аккорд 110, 165 и 220 Гц от альфа, гармоника 880 Гц от бета, 24 кГц, контрольные тоны на 4, 15 и 26 с | r = 1,000 и D = 100 %. Вспышка и тон совпадают: 0,0 мс с edit list и 2,7 мс без него, FFmpeg 9.0.2. Громкость в WAV r ≥ 0,996, пик 0,76 без клиппинга |
+| 2.1 Состояния | Доли мощности в 7 полосах и касательное пространство ковариаций каналов в тета, альфа и бета, логистическая регрессия C = 0,1 | F1-macro LOSO 0,493 против 0,316 у базовой модели `common.py`, validation 0,492 против 0,383 |
+| 2.2 Прогноз индекса | Медиана индекса последних пяти 2-секундных окон из первых 20 с | MAE LOSO 0,097 против 0,130 у последнего значения. Validation MAE 0,101, RMSE 0,189 |
+| 3.1 Архив | Код человека по косинусной близости к центроидам профилей галереи. Режим глаз определяет отдельная модель, при поиске соседей найденный код исключается | Validation Top-1 1,000 (6 из 6), P@10 0,767. На 12 людях train Top-1 0,542, P@10 0,833, эта оценка не независимая |
+| 3.2 Синтез | Многоканальные фазовые суррогаты окон train: одна случайная фаза на частоту, общая для всех каналов донора | Финальный seed 20261219 на validation: JSD 0,0087, точность дискриминатора 0,500, ΔF1 +0,0063. По seed 0-9: JSD 0,0123, точность 0,512 ± 0,040, ΔF1 +0,011 ± 0,040. Точных копий нет |
+| 3.2 Видео «Второй прилив» | Только синтетическая ЭЭГ: покой, концентрация, покой. Кольцо следует за сглаженной относительной тета-мощностью | 38 с, 950 кадров. Кольцо 0,15 в покое, 0,81 в концентрации, 0,25 снова в покое |
+
+### Почему такие решения
+
+- **2.1, C = 0,1.** На трёх людях validation лучше C = 0,01 (F1 0,516 против 0,492), но при исключении каждого из 11 человек train он уступает: 0,451 против 0,493. Выбран вариант, который держится на большем числе людей
+- **2.2, медиана.** Ridge-регрессия дала в LOSO MAE 0,118, последнее значение 0,130, медиана пяти окон 0,097
+- **3.1, ранжирование по затылочной альфа.** Пять окон с самой сильной относительной альфа в десятке каждого человека считаются закрытыми глазами. На validation это 46 попаданий из 60 против 40 при ранжировании по вероятности режима
+- **3.2, общая фаза.** Смесь трёх доноров даёт чуть более близкий спектр (JSD 0,0119), но дискриминатор отличает её от реальных окон в 66,5 % случаев против 51,2 % у фазовых суррогатов. Для сравнения, JSD между реальными train и validation 0,0134
+
+## Быстрый старт
+
+Данные организаторов в репозиторий не входят. Команды получают распакованные папки модулей `01_Visual_Audio`, `02_Analytics` и `03_Archive_Synthesis`.
+
+Нужны Python 3.12 и FFmpeg с libx264 и встроенным кодером AAC. Синхронизация проверялась на FFmpeg 9.0.2. Переменная `NEUROART_FFMPEG` задаёт путь к FFmpeg, иначе по очереди пробуются `/opt/homebrew/bin/ffmpeg`, `PATH` и бинарник imageio-ffmpeg. Сеть не нужна.
+
+```sh
+git clone https://github.com/coder-smookki/GUAP_Hackathon_2026.git
+cd GUAP_Hackathon_2026
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-## Commands
+У каждой задачи есть режим validation, он используется по умолчанию и не читает test, и финальный режим `--final`, который один раз строит файлы ответов.
 
-Every task has a validation mode (default) that never reads test signals, and a final
-mode that performs the single guarded build of the submission files.
-
-```
+```sh
 M1=/path/to/01_Visual_Audio
 M2=/path/to/02_Analytics
 M3=/path/to/03_Archive_Synthesis
@@ -40,61 +89,100 @@ python -m neuroart m32 --module-dir $M3 --out $OUT
 python -m neuroart dream --module-dir $M3 --out $OUT
 python -m neuroart all --m1 $M1 --m2 $M2 --m3 $M3 --out $OUT
 
-python -m neuroart m21 --module-dir $M2 --out $OUT --final
+python -m neuroart all --m1 $M1 --m2 $M2 --m3 $M3 --out $OUT --final
+python -m neuroart m1 --module-dir $M1 --out $OUT --final
 python -m neuroart check --m1 $M1 --m2 $M2 --m3 $M3 --out $OUT
-python -m unittest discover -s tests
 ```
 
-`all --final` builds 2.1, 2.2, 3.1, 3.2 and the dream video; the module 1 final build is
-run separately with `m1 --final`.
+`all --final` строит 2.1, 2.2, 3.1, 3.2 и видео «Второй прилив». Финальная сборка модуля 1 запускается отдельно командой `m1 --final`.
 
-## Output layout
+## Как устроено
 
+```text
+Папки модулей организатора
+  |
+  v
+data.ModuleData     частота, единицы, порядок каналов; test закрыт вне финального запуска
+  |
+  +--> m1_av, media      1.1 и 1.2: мощность -> параметры -> H.264 и AAC, проверка кадров и синхронизации
+  +--> features          общие спектральные и пространственные признаки
+  |      +--> m21_states      2.1
+  |      +--> m22_forecast    2.2
+  |      +--> m31_archive     3.1
+  +--> m32_synth         3.2: фазовые суррогаты, метрики, проверка копий
+         +--> dream           видео «Второй прилив» из синтетической ЭЭГ
+  |
+  v
+guard.FinalRun      единственный финальный запуск: манифест, SHA-256 файлов, журнал test
+  |
+  v
+check               проверка форматов, хешей и отчёта
 ```
-$OUT/validation/<task>/   metrics, figures and validation renders
-$OUT/models/<task>/       fitted pipelines (joblib) and parameter files (JSON)
-$OUT/submission/          files in the organizer formats
-$OUT/manifests/<task>.json  final-run record: time, outputs with SHA256, test signals read, versions
-$OUT/test_access.jsonl    every final-run attempt
-$OUT/summaries/           per-run summaries with package versions
+
+| Модуль | Что делает |
+|---|---|
+| `__main__` | Командная строка: `python -m neuroart <задача> --module-dir DIR --out DIR [--final]` |
+| `data` | Чтение папок модулей с проверкой разбиений и схем каналов, запрет на чтение test |
+| `guard` | Защита финального запуска, манифесты, запись окружения |
+| `organizer` | Загрузка `common.py` организаторов по пути, без конфликта имён между модулями |
+| `numerics` | Обучение и прогноз с проверкой конечности значений |
+| `features` | Спектральные и пространственные признаки ЭЭГ для задач анализа |
+| `m1_av`, `media` | Видео и звук по мощности альфа и бета, ввод и вывод через FFmpeg, проверка синхронизации и пикселей |
+| `m21_states` | Классификация окон 2 с на покой, фокус и фильм |
+| `m22_forecast` | Прогноз нормированного индекса бета/альфа через 5 и 10 с по 20 с ЭЭГ |
+| `m31_archive` | Определение кода человека и поиск записей того же режима |
+| `m32_synth` | Синтетические окна покоя и фокуса и их оценка |
+| `dream` | Видео «Второй прилив» только из синтетической ЭЭГ |
+| `check` | Проверка папки ответов по форматам организаторов |
+
+## Выходные файлы
+
+```text
+$OUT/validation/<задача>/     метрики, рисунки и пробные рендеры
+$OUT/models/<задача>/         обученные конвейеры (joblib) и параметры (JSON)
+$OUT/submission/              файлы ответов в форматах организаторов
+$OUT/manifests/<задача>.json  запись финального запуска: время, файлы с SHA-256, прочитанные test, версии
+$OUT/test_access.jsonl        каждая попытка финального запуска
+$OUT/summaries/               сводки запусков с версиями пакетов
 ```
 
-## Data handling rules in the code
+## Честность проверки
 
-- `neuroart.data.ModuleData` checks sampling rate, units, dtype, finiteness and the
-  channel order of each table (10-20 names for art, history and archive; HBN names for
-  states) and raises `TestLockedError` for any test signal outside a final run.
-- `neuroart.guard.FinalRun` refuses to start when the outputs or the manifest already
-  exist, so a final build cannot be repeated or overwritten silently.
-- Models are trained on train only; validation is used for choices and evaluation.
-  Cross-validation holds out whole people; all trainable transforms are refit inside each split.
-- The organizer `common.py` is loaded by path under a module-specific name
-  (`neuroart.organizer.load_common`), so the copies in modules 2 and 3 and `starter.py`
-  never shadow each other.
-- Fixed seed `neuroart.SEED = 20261219`.
+- `neuroart.data.ModuleData` проверяет частоту, единицы, тип данных, конечность и порядок каналов каждой таблицы: схема 10-20 для art, history и archive, схема HBN для states. Любое чтение test вне финального запуска вызывает `TestLockedError`
+- `neuroart.guard.FinalRun` не стартует, если файлы ответов или манифест уже есть, поэтому финальную сборку нельзя тихо повторить или перезаписать
+- Модели учатся только на train, validation нужна для выбора и оценки. При перекрёстной проверке человек исключается целиком, все обучаемые преобразования подгоняются заново внутри разбиения
+- `common.py` организаторов загружается по пути под отдельным именем, копии из модулей 2 и 3 и `starter.py` не подменяют друг друга
+- Фиксированный seed `neuroart.SEED = 20261219`
+- До фиксации метода были технические чтения test: сводная проверка формата всех файлов, масштаб мощности двух записей модуля 1, поиск пересечений в модуле 2. Для выбора параметров они не использовались. Финальные ответы построены по одному разу на задачу, все запуски записаны в `test_access.jsonl`
+- 19.12.2026 полный цикл из чистого клона без доступа к сети дал те же метрики, что и рабочая сборка
 
-## Data sources and licences
+## Демостенд
 
-- art, history, archive: Yulin Wang, Wei Duan, Lihong Ding, Debo Dong, Xu Lei.
-  A test-retest resting and cognitive state EEG dataset. OpenNeuro ds004148 v1.0.0,
-  https://doi.org/10.18112/openneuro.ds004148.v1.0.0 and https://doi.org/10.1038/s41597-022-01607-9.
-  Licence CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/.
-- states: Healthy Brain Network (HBN) EEG Release 3, Child Mind Institute. Seyed Yahya Shirazi,
-  Alexandre Franco, Mauricio Scopel Hoffmann, Nathalia B. Esper, Dung Truong, Arnaud Delorme,
-  Michael Milham, Scott Makeig. https://doi.org/10.18112/openneuro.ds005507.v1.0.1,
-  https://doi.org/10.1101/2024.10.03.615261, https://doi.org/10.1038/sdata.2017.181.
-  Licence CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/. Synthetic windows
-  produced by task 3.2 are adaptations of these data and are distributed, if at all, under
-  the same licence with this attribution.
-- Changes made by the organizers to both datasets: channel and time selection, filtering,
-  downsampling to 125 Hz, amplitude limiting, pseudonymisation and conversion. The authors of
-  the source datasets are not responsible for the tasks or results. The code uses only the
-  pseudonymous codes and does not attempt to identify anyone.
+[guaphack.lumnex.online](https://guaphack.lumnex.online) - интерактивная инсталляция «Прилив». Входная ЭЭГ, кривые альфа и бета, скульптура из частиц и звук идут по одному времени, по звуковой дорожке. Есть переключатель реальной записи validation 304d4d18aa91 и синтетической ЭЭГ с постоянной пометкой, кнопки «Пик» и «Соло», сравнение пяти классификаторов и разбор ошибок на validation. Стенд работает и из одного файла без сети. Его код в репозиторий не входит, потому что в нём встроены данные.
 
-## Methods credited
+## Сценарий проверки
 
-- Multivariate phase-randomised surrogates: D. Prichard and J. Theiler, Phys. Rev. Lett. 73, 951 (1994),
-  https://doi.org/10.1103/PhysRevLett.73.951. The same idea is used by `ft_surrogate` in
-  braindecode (BSD-3-Clause); no braindecode code is included.
-- Tangent-space features of channel covariances follow the approach of the pyRiemann project
-  (BSD-3-Clause); implemented here with SciPy, no pyRiemann code is included.
+1. Создайте окружение по разделу [Быстрый старт](#быстрый-старт)
+2. Запустите тесты: `.venv/bin/python -m unittest discover -s tests`. Должно пройти 7 тестов: защита данных, защита финального запуска, проверка ответов и правила оформления кода
+3. Запустите `python -m neuroart m21 --module-dir $M2 --out $OUT`: в `$OUT/validation/m21/metrics.json` F1-macro LOSO 0,493 и validation 0,492
+4. Запустите `python -m neuroart m1 --module-dir $M1 --out $OUT`: в `$OUT/validation/m1/` появятся ролики и параметры открытых записей, рисунки проверки в `checks/` и сводка корреляций и синхронизации в `metrics.json`
+5. После финальных запусков выполните `python -m neuroart check ...`: у каждой задачи должно быть `ok`
+
+## Ограничения
+
+- 2.1: F1-macro около 0,49. Труднее всего покой: на validation верно распознаны 4 окна покоя из 15, шесть отнесены к фокусу. На test модель отнесла к покою 4 окна из 60, причину мы не проверяли
+- 2.2: резкий всплеск после 20-й секунды не предсказывается. У запроса 16d650efe936 факт через 5 с 0,546, прогноз 0,037
+- 3.1: в validation только 3 человека и 6 запросов. У запроса 470754fcbd95 код найден верно, но из 10 соседей нет ни одного того же режима
+- 3.2: разброс ΔF1 по seed (0,040) больше среднего эффекта. Синтетика в обучении снижает recall класса фильма: в LOSO с 0,45 до 0,25
+- Данные организаторов, модели и результаты в репозиторий не входят
+
+## Данные и лицензии
+
+- **art, history, archive.** Yulin Wang, Wei Duan, Lihong Ding, Debo Dong, Xu Lei. A test-retest resting and cognitive state EEG dataset. OpenNeuro ds004148 v1.0.0, https://doi.org/10.18112/openneuro.ds004148.v1.0.0 и https://doi.org/10.1038/s41597-022-01607-9. Лицензия CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+- **states.** Healthy Brain Network (HBN) EEG Release 3, Child Mind Institute. Seyed Yahya Shirazi, Alexandre Franco, Mauricio Scopel Hoffmann, Nathalia B. Esper, Dung Truong, Arnaud Delorme, Michael Milham, Scott Makeig. https://doi.org/10.18112/openneuro.ds005507.v1.0.1, https://doi.org/10.1101/2024.10.03.615261, https://doi.org/10.1038/sdata.2017.181. Лицензия CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/. Синтетические окна задачи 3.2 являются переработкой этих данных и распространяются, если распространяются, на тех же условиях и с этой атрибуцией
+- **Изменения организаторов в обоих наборах:** выбор каналов и фрагментов, фильтрация, понижение частоты до 125 Гц, ограничение амплитуды, псевдонимизация и конвертация. Авторы исходных наборов не отвечают за задания и результаты. Код использует только условные коды и не пытается установить личность
+
+## Использованные методы
+
+- Многоканальные суррогаты со случайной фазой: D. Prichard, J. Theiler, Phys. Rev. Lett. 73, 951 (1994), https://doi.org/10.1103/PhysRevLett.73.951. Та же идея есть в `ft_surrogate` библиотеки braindecode (BSD-3-Clause), её код не используется
+- Признаки касательного пространства ковариаций каналов повторяют подход проекта pyRiemann (BSD-3-Clause). Реализация своя, на SciPy, код pyRiemann не используется

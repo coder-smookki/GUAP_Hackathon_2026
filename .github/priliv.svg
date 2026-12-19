@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180" role="img" aria-label="Прилив">
+<defs><linearGradient id="g" x1="2" y1="0" x2="46" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#64eddc"/><stop offset="1" stop-color="#c3a2ff"/></linearGradient></defs>
+<rect x="1" y="1" width="178" height="178" rx="40" fill="#0b1220" stroke="#2a3a52" stroke-width="2"/>
+<g transform="translate(18 27) scale(3)" fill="none" stroke="url(#g)" stroke-width="1.85" stroke-linecap="round"><path d="M2 25Q9 25 15 13T28 9T45 17M3 30Q11 30 18 18T31 14T46 22M6 34Q14 34 21 23T34 19T45 27M12 37Q19 37 25 28T37 25T43 31"/></g>
+</svg>
