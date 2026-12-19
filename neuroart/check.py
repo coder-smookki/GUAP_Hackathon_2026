@@ -265,7 +265,7 @@ def check_manifests(rep: Report, out: Path) -> None:
 
 def check_report(rep: Report, out: Path) -> None:
     """The Word report exists, opens as a ZIP and has no template brackets left."""
-    docs = sorted((out / "report").glob("*.docx")) if (out / "report").exists() else []
+    docs = sorted(d for d in (out / "report").glob("*.docx") if not d.name.startswith("~$")) if (out / "report").exists() else []
     if not docs:
         rep.note("report", "no report/*.docx yet")
         return
