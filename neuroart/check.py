@@ -75,7 +75,8 @@ class Report:
 
     def as_dict(self) -> dict:
         """Summary with per-task status."""
-        tasks = {t: {"ok": not v, "problems": v, "notes": self.notes.get(t, [])} for t, v in self.items.items()}
+        names = list(dict.fromkeys([*self.items, *self.notes]))
+        tasks = {t: {"ok": not self.items.get(t), "problems": self.items.get(t, []), "notes": self.notes.get(t, [])} for t in names}
         return {"ok": all(v["ok"] for v in tasks.values()), "tasks": tasks}
 
 
